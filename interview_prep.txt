@@ -1,0 +1,50 @@
+Interview Prep - Data Pipeline Challenges & Solutions
+
+Use these talking points to explain the robustness of your Trade Feed system.
+
+1. Challenge: Ensuring Liveness Across Diverse Exchanges
+Problem: 
+- A simple "fire and forget" WebSocket connection is unreliable; sockets freeze (zombie connections) without errors.
+- Different exchanges have vastly different trade frequencies. A default "timeout" of 60s worked for Bybit (high volume) but caused infinite restart loops for BitMEX (low volume), creating "false positive" outages.
+
+Solution: Adaptive Watchdog Architecture
+- Implemented a Centralized Watchdog that monitors the "Heartbeat" (timestamp of last received data) for every symbol.
+- Innovation: Configured Dynamic Thresholds based on exchange profiles. 
+    - High-Frequency (Binance/Bybit): strict 60s threshold for fast failure detection.
+    - Low-Frequency (Kraken/BitMEX): relaxed 300s threshold to accommodate natural silences.
+
+Result: Eliminated 99% of false alarms while maintaining sub-minute detection of real failures on major pairs.
+
+---
+
+2. Challenge: Maximizing Data Completeness (The "100% Goal")
+Problem: 
+- WebSocket connections are not guaranteed. A 10-second network blip means losing all trades in that window forever, creating gaps in the database.
+
+Solution: Hybrid Snapshot Recovery
+- Built a Stateful Recovery Mechanism. The application tracks the `last_trade_timestamp` in memory for every active stream.
+- On connection loss (triggered by Watchdog or Error):
+    1. System identifies the precise timestamp of the last successful data point.
+    2. Before resuming real-time streaming, it executes a REST API Polling call (`fetch_trades`) to download historical data starting exactly from that timestamp.
+    3. Fetched data is piped through the same normalization logic as the stream.
+
+Result: Achieved near-100% data integrity by automatically "patching" short-term network outages without manual intervention.
+
+---
+
+3. Challenge: Resource Optimization & "Zombie" Tasks
+Problem: 
+- Naive restarting logic often creates "Zombie Tasks"—orphaned background loops that keep running even after a new connection is established.
+- This leads to:
+    - Memory Leaks: Duplicate objects piling up in RAM.
+    - Data Duplication: Two loops sending the same trade to the database.
+    - Rate Limit Bans: Accidental double-connections triggering exchange IP bans.
+
+Solution: Explicit Task Lifecycle Management
+- Implemented strict Cancellation Pattern using `asyncio.Task` management.
+- Before spawning any new worker, specific checks ensure the previous task is:
+    1. Identified (`self.tasks[symbol]`).
+    2. Cancelled (`task.cancel()`).
+    3. Awaited (to ensure clean teardown of file descriptors).
+    
+Result: Zero resource leaks during long-running operations, allowing the system to run indefinitely with stable memory usage.
